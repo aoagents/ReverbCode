@@ -16,6 +16,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
+const gitLookupTimeout = 5 * time.Second
+
 // Manager is the controller-facing contract for the /api/v1/projects surface.
 type Manager interface {
 	// List returns every registered project, including degraded entries
@@ -197,7 +199,7 @@ func (m *Service) Add(ctx context.Context, in AddInput) (Project, error) {
 			return Project{}, err
 		}
 		row.Kind = domain.ProjectKindWorkspace
-		row.RepoOriginURL = resolveGitOriginURL(path)
+		row.RepoOriginURL = resolveGitOriginURL(ctx, path)
 		if err := m.store.UpsertWorkspaceProject(ctx, row, repos); err != nil {
 			return Project{}, apierr.Internal("PROJECT_ADD_FAILED", "Failed to register workspace project")
 		}
@@ -206,7 +208,7 @@ func (m *Service) Add(ctx context.Context, in AddInput) (Project, error) {
 		p.WorkspaceRepos = workspaceReposFromRecords(repos)
 		return p, nil
 	}
-	if !isGitRepo(path) {
+	if !isGitRepo(ctx, path) {
 		return Project{}, apierr.Invalid("NOT_A_GIT_REPO", "Repository path must point to a git repository", nil)
 	}
 	// Record the repo's actual checked-out branch as the project default so
@@ -215,11 +217,11 @@ func (m *Service) Add(ctx context.Context, in AddInput) (Project, error) {
 	// every spawn fails BRANCH_NOT_FETCHED. Only persist when it diverges from
 	// the default, so the common `main` repo keeps an empty (NULL) config.
 	if row.Config.DefaultBranch == "" {
-		if branch := resolveDefaultBranch(path); branch != "" && branch != domain.DefaultBranchName {
+		if branch := resolveDefaultBranch(ctx, path); branch != "" && branch != domain.DefaultBranchName {
 			row.Config.DefaultBranch = branch
 		}
 	}
-	row.RepoOriginURL = resolveGitOriginURL(path)
+	row.RepoOriginURL = resolveGitOriginURL(ctx, path)
 	if err := m.store.UpsertProject(ctx, row); err != nil {
 		return Project{}, apierr.Internal("PROJECT_ADD_FAILED", "Failed to register project")
 	}
@@ -293,8 +295,10 @@ func (m *Service) SetConfig(ctx context.Context, id domain.ProjectID, in SetConf
 // `git -C path remote get-url origin`. A missing remote, missing repo, or any
 // other git error returns an empty string — `project add` must not fail just
 // because no origin is configured (the SCM observer skips such projects).
-func resolveGitOriginURL(path string) string {
-	out, err := exec.Command("git", "-C", path, "remote", "get-url", "origin").Output()
+func resolveGitOriginURL(ctx context.Context, path string) string {
+	ctx, cancel := context.WithTimeout(ctx, gitLookupTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", path, "remote", "get-url", "origin").Output()
 	if err != nil {
 		return ""
 	}
@@ -312,15 +316,17 @@ func resolveGitOriginURL(path string) string {
 // it was never fetched). A detached HEAD, missing repo, or any other git error
 // returns an empty string — `project add` must not fail just because the branch
 // can't be resolved (the caller falls back to DefaultBranchName).
-func resolveDefaultBranch(path string) string {
-	if out, err := exec.Command(
-		"git", "-C", path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD",
+func resolveDefaultBranch(ctx context.Context, path string) string {
+	ctx, cancel := context.WithTimeout(ctx, gitLookupTimeout)
+	defer cancel()
+	if out, err := exec.CommandContext(
+		ctx, "git", "-C", path, "symbolic-ref", "--short", "refs/remotes/origin/HEAD",
 	).Output(); err == nil {
 		if ref := strings.TrimSpace(string(out)); ref != "" {
 			return strings.TrimPrefix(ref, "origin/")
 		}
 	}
-	out, err := exec.Command("git", "-C", path, "symbolic-ref", "--short", "HEAD").Output()
+	out, err := exec.CommandContext(ctx, "git", "-C", path, "symbolic-ref", "--short", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -411,8 +417,10 @@ func normalizePath(raw string) (string, error) {
 	return filepath.Clean(abs), nil
 }
 
-func isGitRepo(path string) bool {
-	cmd := exec.Command("git", "-C", path, "rev-parse", "--show-toplevel")
+func isGitRepo(ctx context.Context, path string) bool {
+	ctx, cancel := context.WithTimeout(ctx, gitLookupTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", path, "rev-parse", "--show-toplevel")
 	out, err := cmd.Output()
 	if err != nil {
 		return false
