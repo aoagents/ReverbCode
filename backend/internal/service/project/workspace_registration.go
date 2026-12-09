@@ -41,7 +41,7 @@ func prepareWorkspaceProject(ctx context.Context, parent string, projectID domai
 			"suggestedFix": "Create or move child repositories directly under the workspace folder, then retry.",
 		})
 	}
-	if isGitRepo(parent) {
+	if isGitRepo(ctx, parent) {
 		if err := adoptWorkspaceParent(ctx, parent, children); err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func detectWorkspaceChildren(ctx context.Context, parent string, projectID domai
 			continue
 		}
 		child := filepath.Join(parent, name)
-		if !isGitRepo(child) {
+		if !isGitRepo(ctx, child) {
 			continue
 		}
 		// Reject a child directory whose name collides with the reserved root name.
@@ -175,7 +175,7 @@ func detectWorkspaceChildren(ctx context.Context, parent string, projectID domai
 			ProjectID:     projectID,
 			Name:          name,
 			RelativePath:  filepath.ToSlash(name),
-			RepoOriginURL: resolveGitOriginURL(child),
+			RepoOriginURL: resolveGitOriginURL(ctx, child),
 			RegisteredAt:  registeredAt,
 		})
 	}

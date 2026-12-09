@@ -32,6 +32,8 @@ const (
 	DefaultCacheMax = 512
 	// BatchSize is the maximum number of PRs in one provider batch fetch.
 	BatchSize = 25
+	// gitLookupTimeout bounds local origin discovery even without a parent deadline.
+	gitLookupTimeout = 5 * time.Second
 )
 
 // Provider is the normalized SCM provider contract used by the observer.
@@ -444,7 +446,7 @@ func (o *Observer) discoverSubjects(ctx context.Context) (map[string]*subject, [
 				continue
 			}
 			if p.RepoOriginURL == "" && p.Path != "" {
-				if url := resolveGitOriginURL(p.Path); url != "" {
+				if url := resolveGitOriginURL(ctx, p.Path); url != "" {
 					p.RepoOriginURL = url
 					if err := o.store.UpsertProject(ctx, p); err != nil {
 						o.logger.Warn("scm observer: backfill origin URL persist failed", "project", p.ID, "err", err)
@@ -1211,8 +1213,10 @@ func normalizePRState(draft, merged, closed bool) string {
 // trimmed URL, or "" if the command fails (missing repo, no origin remote, etc).
 // The observer uses this to backfill projects that were registered before
 // project.Add resolved origin URLs at add time.
-func resolveGitOriginURL(path string) string {
-	out, err := exec.Command("git", "-C", path, "remote", "get-url", "origin").Output()
+func resolveGitOriginURL(ctx context.Context, path string) string {
+	ctx, cancel := context.WithTimeout(ctx, gitLookupTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", path, "remote", "get-url", "origin").Output()
 	if err != nil {
 		return ""
 	}
